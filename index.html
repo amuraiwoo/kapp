@@ -3,91 +3,160 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Futari Board - 接続</title>
+    <title>Futari Board - ホワイトボード</title>
     <style>
-        body { font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background-color: #f5f5f5; }
-        .container { text-align: center; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); width: 300px; }
-        button { width: 100%; padding: 12px; margin: 10px 0; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; }
-        .btn-create { background-color: #ff6b6b; color: white; }
-        .btn-join { background-color: #4dadf7; color: white; }
-        input { width: 90%; padding: 10px; margin: 5px 0; border: 1px solid #ccc; border-radius: 6px; text-align: center; font-size: 16px; }
-        .code-display { font-size: 24px; font-weight: bold; letter-spacing: 2px; margin: 15px 0; color: #333; }
-        .hidden { display: none; }
+        body { font-family: sans-serif; margin: 0; background-color: #f0f2f5; display: flex; flex-direction: column; align-items: center; height: 100vh; }
+        .header { width: 100%; padding: 15px; text-align: center; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.05); box-sizing: border-box; }
+        .room-info { font-size: 14px; color: #666; margin-top: 4px; }
+        
+        /* キャンバスのラッパー（正方形に維持してウィジェットの比率に合わせやすくする） */
+        .canvas-container { position: relative; width: 90vw; max-width: 350px; aspect-ratio: 1 / 1; margin: 20px 0; background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); overflow: hidden; }
+        canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+        .footer-controls { width: 90vw; max-width: 350px; display: flex; gap: 10px; }
+        button { flex: 1; padding: 14px; border: none; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer; transition: transform 0.1s; }
+        button:active { transform: scale(0.98); }
+        .btn-clear { background-color: #e0e0e0; color: #333; }
+        .btn-send { background-color: #ff6b6b; color: white; }
     </style>
 </head>
 <body>
 
-<div class="container">
-    <h2>Futari Board</h2>
-    
-    <!-- メイン選択画面 -->
-    <div id="start-view">
-        <button class="btn-create" onclick="generateCoupleCode()">カップルコードを作成</button>
-        <hr style="margin: 20px 0; border: 0; border-top: 1px solid #eee;">
-        <input type="text" id="join-input" placeholder="8桁のコードを入力" maxlength="8">
-        <button class="btn-join" onclick="joinRoom()">コードを入力して参加</button>
-    </div>
-
-    <!-- コード作成後の画面 -->
-    <div id="code-view" class="hidden">
-        <p>相手にこのコードを共有してください</p>
-        <div class="code-display" id="generated-code">--------</div>
-        <button class="btn-join" onclick="copyCode()">ワンタップコピー</button>
-        <button class="btn-create" style="background-color: #51cf66;" onclick="goToBoard()">ボードを開く</button>
-    </div>
+<div class="header">
+    <h3 style="margin: 0;">Futari Board</h3>
+    <div class="room-info"><span id="display-name">---</span> さん (Room: <span id="display-room">--------</span>)</div>
 </div>
 
+<div class="canvas-container">
+    <!-- お絵描き用のキャンバス -->
+    <canvas id="paint-canvas" width="700" height="700"></canvas>
+</div>
+
+<div class="footer-controls">
+    <button class="btn-clear" onclick="clearCanvas()">消去</button>
+    <button class="btn-send" onclick="sendToPartner()">相手に送る！</button>
+</div>
+
+<!-- Firebase SDK の読み込み（各自の環境に合わせてバージョンを変更してください） -->
+<script src="https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js"></script>
+
 <script>
-    let currentRoomCode = "";
+    // URLから部屋番号とニックネームを取得
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomCode = urlParams.get('room') || 'DEMO1234';
+    const myName = urlParams.get('name') || 'ゲスト';
 
-    // 8桁のランダムコード生成
-    function generateCoupleCode() {
-        const characters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 誤認しやすいO, I, 0, 1を排除
-        let code = '';
-        for (let i = 0; i < 8; i++) {
-            code += characters.charAt(Math.floor(Math.random() * characters.length));
-        }
-        
-        currentRoomCode = code;
-        document.getElementById('generated-code').innerText = code;
-        
-        // 本来はここで Firebase に room を作成する処理を入れる
-        // db.collection("rooms").doc(code).set({ createdAt: new Date() });
+    document.getElementById('display-room').innerText = roomCode;
+    document.getElementById('display-name').innerText = myName;
 
-        document.getElementById('start-view').classList.add('hidden');
-        document.getElementById('code-view').classList.remove('hidden');
+    // --- [1. お絵描き機能の実装] ---
+    const canvas = document.getElementById('paint-canvas');
+    const ctx = canvas.getContext('2d');
+    let isDrawing = false;
+
+    // 線のスタイル設定
+    ctx.strokeStyle = '#333333'; 
+    ctx.lineWidth = 8;           
+    ctx.lineCap = 'round';       
+    ctx.lineJoin = 'round';      
+
+    // 座標調整用（画面サイズが変わっても正しく描画するため）
+    function getMousePos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+            x: (clientX - rect.left) * (canvas.width / rect.width),
+            y: (clientY - rect.top) * (canvas.height / rect.height)
+        };
     }
 
-    // ワンタップコピー
-    function copyCode() {
-        navigator.clipboard.writeText(currentRoomCode).then(() => {
-            alert('コードをクリップボードにコピーしました！');
-        }).catch(err => {
-            console.error('コピー失敗: ', err);
+    function startDrawing(e) {
+        isDrawing = true;
+        const pos = getMousePos(e);
+        ctx.beginPath();
+        ctx.moveTo(pos.x, pos.y);
+        e.preventDefault();
+    }
+
+    function draw(e) {
+        if (!isDrawing) return;
+        const pos = getMousePos(e);
+        ctx.lineTo(pos.x, pos.y);
+        ctx.stroke();
+        e.preventDefault();
+    }
+
+    function stopDrawing() {
+        isDrawing = false;
+    }
+
+    // マウス操作（PC用）
+    canvas.addEventListener('mousedown', startDrawing);
+    canvas.addEventListener('mousemove', draw);
+    window.addEventListener('mouseup', stopDrawing);
+
+    // タッチ操作（スマホ用）
+    canvas.addEventListener('touchstart', startDrawing);
+    canvas.addEventListener('touchmove', draw);
+    window.addEventListener('touchend', stopDrawing);
+
+    // キャンバスをクリアする
+    function clearCanvas() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+
+    // --- [2. Firebase連携・データ送信機能] ---
+    // ※ 実際の開発時は、ここにあなたのFirebaseプロジェクトのコンフィグを入れて初期化してください
+    /*
+    const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", ... };
+    const app = firebase.initializeApp(firebaseConfig);
+    const db = firebase.firestore();
+    */
+
+    // 「相手に送る」ボタンを押した時の処理
+    function sendToPartner() {
+        // キャンバスに描かれた絵を「軽量な文字列（データURL / Base64）」に変換
+        const imageData = canvas.toDataURL('image/png');
+
+        alert('送信しています...');
+
+        // Firebase Firestore の該当する部屋のデータを更新する
+        /*
+        db.collection("rooms").doc(roomCode).update({
+            boardData: imageData,
+            lastSentBy: myName,
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        })
+        .then(() => {
+            alert('相手のホーム画面（ウィジェット）へ送信しました！');
+        })
+        .catch((error) => {
+            console.error("送信エラー: ", error);
         });
-    }
-
-    // 参加処理
-    function joinRoom() {
-        const inputCode = document.getElementById('join-input').value.trim().toUpperCase();
-        if (inputCode.length !== 8) {
-            alert('8桁のコードを正しく入力してください。');
-            return;
-        }
-
-        // 本来はここで Firebase にデータがあるか確認する
-        // db.collection("rooms").doc(inputCode).get().then((doc) => { ... })
+        */
         
-        alert(inputCode + ' に接続を試みます...');
-        // 成功したらボード画面へ遷移
-        // window.location.href = `/board.html?room=${inputCode}`;
+        // デモ用のアラート
+        console.log("送信データ(Base64):", imageData);
     }
 
-    function goToBoard() {
-        alert(currentRoomCode + ' のボードを開きます');
-        // window.location.href = `/board.html?room=${currentRoomCode}`;
-    }
+    // --- [3. 相手からのデータを受信するリアルタイム監視] ---
+    /*
+    db.collection("rooms").doc(roomCode).onSnapshot((doc) => {
+        const data = doc.data();
+        if (data && data.boardData && data.lastSentBy !== myName) {
+            // 相手が新しい絵を送ってきたら、自分のキャンバスにもそれを映し出す
+            const img = new Image();
+            img.onload = function() {
+                clearCanvas();
+                ctx.drawImage(img, 0, 0);
+            };
+            img.src = data.boardData;
+        }
+    });
+    */
 </script>
-
 </body>
 </html>
